@@ -102,7 +102,7 @@ func ClassifyError(err error, inTLS bool) model.ErrorKind {
 		return model.ErrTimeout
 	}
 
-	if errors.Is(err, syscall.ECONNRESET) {
+	if errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNABORTED) || errors.Is(err, syscall.EPIPE) {
 		if inTLS {
 			return model.ErrTLSRST
 		}
@@ -123,7 +123,11 @@ func ClassifyError(err error, inTLS bool) model.ErrorKind {
 
 	msg := strings.ToLower(err.Error())
 	switch {
-	case strings.Contains(msg, "connection reset by peer") || strings.Contains(msg, "forcibly closed"):
+	case strings.Contains(msg, "connection reset by peer") ||
+		strings.Contains(msg, "forcibly closed") ||
+		strings.Contains(msg, "connection was aborted") ||
+		strings.Contains(msg, "software caused connection abort") ||
+		strings.Contains(msg, "broken pipe"):
 		if inTLS {
 			return model.ErrTLSRST
 		}
