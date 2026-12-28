@@ -70,6 +70,44 @@ func Execute() int {
 	return exitCode
 }
 
+const noArgsHelpText = `multiquery queries multiple DNS resolvers (System, DHCP, Plain, DoT, DoH),
+checks resolver health and DNS spoofing, and probes resolved IPs directly and
+through any active proxy to diagnose DNS tampering and DPI/network blocking.
+
+Usage:
+  multiquery <domain-or-url> [flags]
+  multiquery [command]
+
+Quick Start:
+  # Full domain check (System + DHCP + Plain/DoT/DoH + Direct/Proxy probes + DPI analysis)
+  multiquery example.com
+
+  # Check a specific file/path (DNS for example.com, HTTP request to /linkfile)
+  multiquery example.com/linkfile
+
+  # Verbose output (TLS certificates, headers, resolvers per IP)
+  multiquery https://example.com/robots.txt -v
+
+  # DNS collection only, without HTTP/TLS probing
+  multiquery google.com --dns-only
+
+  # Filter by providers and DNS protocols
+  multiquery example.com --providers google,cloudflare,quad9 --proto plain,doh
+
+  # Add ad-hoc custom DNS servers
+  multiquery example.com -s 9.9.9.10 -s tls://dns.quad9.net -s https://dns.google/dns-query
+
+  # Ignore active system proxy or specify a custom proxy
+  multiquery example.com --no-proxy
+  multiquery example.com --proxy socks5://127.0.0.1:1080
+
+  # Machine-readable output and saving the full JSON report
+  multiquery example.com -o json
+  multiquery example.com --save report.json
+
+Run 'multiquery --help' for the full list of commands and flags.
+`
+
 func newRootCmd(exitCode *int) *cobra.Command {
 	f := &runFlags{}
 
@@ -79,10 +117,15 @@ func newRootCmd(exitCode *int) *cobra.Command {
 		Long: `multiquery queries multiple DNS resolvers (System, DHCP, Plain, DoT, DoH),
 checks resolver health and DNS spoofing, and probes resolved IPs directly and
 through any active proxy to diagnose DNS tampering and DPI/network blocking.`,
-		Args:          cobra.ExactArgs(1),
+		Args:          cobra.MaximumNArgs(1),
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 0 {
+				_, err := fmt.Fprint(cmd.OutOrStdout(), noArgsHelpText)
+				*exitCode = 0
+				return err
+			}
 			code, err := runDiagnostics(cmd.Context(), args[0], f)
 			if err != nil {
 				return err
