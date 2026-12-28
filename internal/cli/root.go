@@ -248,6 +248,24 @@ func runDiagnostics(ctx context.Context, rawTarget string, f *runFlags) (int, er
 		return 1, fmt.Errorf("no DNS resolvers configured or discovered (check flags/config)")
 	}
 
+	// Stream header + live spinner immediately on interactive TTY in table mode
+	// so the user sees environment info and progress while tests run.
+	fmtLower := strings.ToLower(strings.TrimSpace(f.outputFormat))
+	isTableMode := !f.quiet && (fmtLower == "" || fmtLower == "table")
+	liveUI := isTableMode && output.IsTerminal(os.Stdout)
+
+	var spin *output.Spinner
+	if liveUI {
+		output.RenderHeader(os.Stdout, tgt, env, -1, f.noColor)
+		spin = output.NewSpinner(os.Stdout, f.noColor)
+		initialStage := fmt.Sprintf("Querying DNS for %s (%d resolvers)...", tgt.Host, len(specs))
+		if !f.skipCanary && len(cfg.Settings.CanaryDomains) > 0 {
+			initialStage = fmt.Sprintf("Checking DNS health (%d resolvers)...", len(specs))
+		}
+		spin.Start(initialStage)
+		defer spin.Stop()
+	}
+
 	// 4. Determine DNS query types
 	qtypes := resolveQTypes(f)
 
@@ -263,6 +281,9 @@ func runDiagnostics(ctx context.Context, rawTarget string, f *runFlags) (int, er
 		canaryResults = dc.QueryBatch(ctx, specs, canaryDomains, []string{"A"}, concurrency)
 	}
 
+	if spin != nil {
+		spin.SetStage(fmt.Sprintf("Querying DNS for %s (%d resolvers)...", tgt.Host, len(specs)))
+	}
 	dnsResults := dc.QueryBatch(ctx, specs, []string{tgt.Host}, qtypes, concurrency)
 
 	// Optional DoH-via-proxy check when proxy is active
@@ -287,6 +308,9 @@ func runDiagnostics(ctx context.Context, rawTarget string, f *runFlags) (int, er
 			}
 		}
 		if len(proxyDoHSpecs) > 0 {
+			if spin != nil {
+				spin.SetStage(fmt.Sprintf("Retrying %d DoH resolvers via proxy...", len(proxyDoHSpecs)))
+			}
 			extra := dc.QueryBatch(ctx, proxyDoHSpecs, []string{tgt.Host}, qtypes, concurrency)
 			dnsResults = append(dnsResults, extra...)
 		}
@@ -297,6 +321,17 @@ func runDiagnostics(ctx context.Context, rawTarget string, f *runFlags) (int, er
 	// 6. Execute Layer-1 Connectivity & DPI Probing (Direct per IP + Proxy)
 	var directProbes, proxyProbes []model.ProbeResult
 	if !f.dnsOnly {
+		if spin != nil {
+			probeCount := len(ipPool)
+			if maxIPs > 0 && probeCount > maxIPs {
+				probeCount = maxIPs
+			}
+			if env.Proxy.Active {
+				spin.SetStage(fmt.Sprintf("Probing %d IP(s) directly & via proxy (%s)...", probeCount, tgt.Path))
+			} else {
+				spin.SetStage(fmt.Sprintf("Probing %d IP(s) directly (%s)...", probeCount, tgt.Path))
+			}
+		}
 		customHeaders := parseHeaders(f.headers)
 		prober := probe.New(probe.Options{
 			Timeout:           probeTimeout,
@@ -325,6 +360,9 @@ func runDiagnostics(ctx context.Context, rawTarget string, f *runFlags) (int, er
 	}
 
 	// 7. Assemble Report & Run Layer-2 Analysis
+	if spin != nil {
+		spin.SetStage("Analyzing DNS spoofing & DPI findings...")
+	}
 	report := &model.Report{
 		Timestamp:     start.UTC(),
 		Version:       version.Version,
@@ -339,6 +377,11 @@ func runDiagnostics(ctx context.Context, rawTarget string, f *runFlags) (int, er
 	report.Analysis = analyzer.Analyze(report, cfg.Settings.CanaryDomains, f.dnsOnly)
 	report.DurationMs = time.Since(start).Milliseconds()
 
+	if spin != nil {
+		spin.Stop()
+		output.UpdateHeaderElapsed(os.Stdout, env, report.DurationMs, f.noColor)
+	}
+
 	// 8. Render output & optional JSON save
 	if f.savePath != "" {
 		if err := output.SaveJSON(f.savePath, report); err != nil {
@@ -347,10 +390,11 @@ func runDiagnostics(ctx context.Context, rawTarget string, f *runFlags) (int, er
 	}
 
 	if err := output.Render(os.Stdout, report, output.Options{
-		Format:  f.outputFormat,
-		Verbose: f.verbose,
-		Quiet:   f.quiet,
-		NoColor: f.noColor,
+		Format:     f.outputFormat,
+		Verbose:    f.verbose,
+		Quiet:      f.quiet,
+		NoColor:    f.noColor,
+		SkipHeader: liveUI,
 	}); err != nil {
 		return 1, err
 	}

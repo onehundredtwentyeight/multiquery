@@ -15,10 +15,65 @@ import (
 
 // Options controls report rendering.
 type Options struct {
-	Format  string // "table", "compact", "json", "yaml"
-	Verbose bool
-	Quiet   bool
-	NoColor bool
+	Format     string // "table", "compact", "json", "yaml"
+	Verbose    bool
+	Quiet      bool
+	NoColor    bool
+	SkipHeader bool // Skip printing the top header/environment block (already streamed)
+}
+
+// IsTerminal reports whether w is connected to an interactive terminal (TTY).
+func IsTerminal(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	if !ok {
+		return false
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	return (fi.Mode() & os.ModeCharDevice) != 0
+}
+
+// RenderHeader writes the target and discovered environment header block.
+// Pass durationMs < 0 when rendering before tests complete to omit Elapsed.
+func RenderHeader(w io.Writer, tgt model.Target, env model.DiscoveredEnv, durationMs int64, noColor bool) {
+	c := palette{enabled: useColor(w, noColor)}
+	fmt.Fprintf(w, "%s  %s %s\n", c.cyan("multiquery"), c.bold(tgt.Host), c.dim("("+tgt.URL+")"))
+	fmt.Fprintf(w, "%s\n", c.dim(strings.Repeat("─", 78)))
+	fmt.Fprintln(w, formatOSLine(c, env, durationMs))
+
+	sysDNS := joinOrNone(env.SystemDNS)
+	dhcpDNS := joinOrNone(env.DHCPDNS)
+	if env.DHCPNote != "" && len(env.DHCPDNS) > 0 {
+		dhcpDNS += " " + c.dim("("+env.DHCPNote+")")
+	}
+	proxyStr := "none"
+	if env.Proxy.Active {
+		proxyStr = fmt.Sprintf("%s %s", env.Proxy.Effective, c.dim("("+env.Proxy.Source+")"))
+	}
+	fmt.Fprintf(w, "  %s %s\n", c.dim("System DNS:"), sysDNS)
+	fmt.Fprintf(w, "  %s %s\n", c.dim("DHCP DNS:  "), dhcpDNS)
+	fmt.Fprintf(w, "  %s %s\n\n", c.dim("Proxy:     "), proxyStr)
+}
+
+// UpdateHeaderElapsed rewrites the OS line in-place on an interactive TTY to append Elapsed duration.
+// Must be called immediately after Spinner.Stop() when RenderHeader was printed 5 lines above.
+func UpdateHeaderElapsed(w io.Writer, env model.DiscoveredEnv, durationMs int64, noColor bool) {
+	c := palette{enabled: useColor(w, noColor)}
+	fmt.Fprintf(w, "\033[5A\r\033[2K%s\033[5B\r", formatOSLine(c, env, durationMs))
+}
+
+func formatOSLine(c palette, env model.DiscoveredEnv, durationMs int64) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "  %s %s/%s", c.dim("OS:"), env.OS, env.Arch)
+	if env.Interface != "" {
+		fmt.Fprintf(&b, "  %s %s", c.dim("Iface:"), env.Interface)
+	}
+	if durationMs >= 0 {
+		fmt.Fprintf(&b, "  %s %dms", c.dim("Elapsed:"), durationMs)
+	}
+	return b.String()
 }
 
 // Render writes the report in the requested format.
@@ -41,7 +96,7 @@ func Render(w io.Writer, report *model.Report, opts Options) error {
 	case "compact":
 		return renderCompact(w, report, useColor(w, opts.NoColor))
 	default:
-		return renderTable(w, report, opts.Verbose, useColor(w, opts.NoColor))
+		return renderTable(w, report, opts.Verbose, opts.SkipHeader, opts.NoColor)
 	}
 }
 
@@ -58,15 +113,7 @@ func useColor(w io.Writer, noColor bool) bool {
 	if noColor || os.Getenv("NO_COLOR") != "" {
 		return false
 	}
-	f, ok := w.(*os.File)
-	if !ok {
-		return false
-	}
-	fi, err := f.Stat()
-	if err != nil {
-		return false
-	}
-	return (fi.Mode() & os.ModeCharDevice) != 0
+	return IsTerminal(w)
 }
 
 type palette struct {
@@ -87,31 +134,12 @@ func (p palette) green(s string) string  { return p.wrap("32;1", s) }
 func (p palette) yellow(s string) string { return p.wrap("33;1", s) }
 func (p palette) cyan(s string) string   { return p.wrap("36;1", s) }
 
-func renderTable(w io.Writer, r *model.Report, verbose bool, color bool) error {
-	c := palette{enabled: color}
+func renderTable(w io.Writer, r *model.Report, verbose bool, skipHeader bool, noColor bool) error {
+	c := palette{enabled: useColor(w, noColor)}
 
-	// Header
-	fmt.Fprintf(w, "%s  %s %s\n", c.cyan("multiquery"), c.bold(r.Target.Host), c.dim("("+r.Target.URL+")"))
-	fmt.Fprintf(w, "%s\n", c.dim(strings.Repeat("─", 78)))
-
-	// Environment
-	sysDNS := joinOrNone(r.Environment.SystemDNS)
-	dhcpDNS := joinOrNone(r.Environment.DHCPDNS)
-	if r.Environment.DHCPNote != "" && len(r.Environment.DHCPDNS) > 0 {
-		dhcpDNS += " " + c.dim("("+r.Environment.DHCPNote+")")
+	if !skipHeader {
+		RenderHeader(w, r.Target, r.Environment, r.DurationMs, noColor)
 	}
-	proxyStr := "none"
-	if r.Environment.Proxy.Active {
-		proxyStr = fmt.Sprintf("%s %s", r.Environment.Proxy.Effective, c.dim("("+r.Environment.Proxy.Source+")"))
-	}
-	fmt.Fprintf(w, "  %s %s/%s", c.dim("OS:"), r.Environment.OS, r.Environment.Arch)
-	if r.Environment.Interface != "" {
-		fmt.Fprintf(w, "  %s %s", c.dim("Iface:"), r.Environment.Interface)
-	}
-	fmt.Fprintf(w, "  %s %dms\n", c.dim("Elapsed:"), r.DurationMs)
-	fmt.Fprintf(w, "  %s %s\n", c.dim("System DNS:"), sysDNS)
-	fmt.Fprintf(w, "  %s %s\n", c.dim("DHCP DNS:  "), dhcpDNS)
-	fmt.Fprintf(w, "  %s %s\n\n", c.dim("Proxy:     "), proxyStr)
 
 	// DNS Results Table
 	fmt.Fprintf(w, "%s\n", c.bold("DNS Resolution"))
