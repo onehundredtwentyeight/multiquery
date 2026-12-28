@@ -1,0 +1,21 @@
+# Binaries
+/multiquery
+/multiquery.exe
+/bin/
+/dist/
+
+# Test & coverage artifacts
+*.test
+*.out
+coverage.html
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Local user config overrides
+config.local.yaml
